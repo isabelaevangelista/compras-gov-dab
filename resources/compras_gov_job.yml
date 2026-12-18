@@ -1,1 +1,47 @@
+resources:
+  jobs:
+    compras_gov_lakeflow_job:
+      name: compras_gov_${bundle.target}_pipeline
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.schema}
+        - name: raw_volume_path
+          default: ${var.raw_volume_path}
+        - name: mode
+          default: ${var.mode}
+        - name: parent_run_id
+          default: ${var.parent_run_id}
 
+      tasks:
+        - task_key: bronze_ingest
+          notebook_task:
+            notebook_path: ../src/bronze_ingest.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+              raw_volume_path: "{{job.parameters.raw_volume_path}}"
+              mode: "{{job.parameters.mode}}"
+              parent_run_id: "{{job.parameters.parent_run_id}}"
+
+        - task_key: silver_quarantine
+          depends_on:
+            - task_key: bronze_ingest
+          notebook_task:
+            notebook_path: ../src/silver_quarantine.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+              raw_volume_path: "{{job.parameters.raw_volume_path}}"
+              parent_run_id: "{{job.parameters.parent_run_id}}"
+
+        - task_key: gold_dq_metrics
+          depends_on:
+            - task_key: silver_quarantine
+          notebook_task:
+            notebook_path: ../src/gold_dq_metrics.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+              parent_run_id: "{{job.parameters.parent_run_id}}"
