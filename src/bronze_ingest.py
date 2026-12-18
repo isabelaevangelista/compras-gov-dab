@@ -25,7 +25,7 @@ RUN_METRICS_TABLE = f"{CATALOG}.{SCHEMA}.run_metrics"
 CATALOG_CSV = f"{RAW_VOLUME_PATH}/public_procurement_catalog_items.csv"
 
 started_at = spark.sql("SELECT current_timestamp()").collect()[0][0]
-today_date = spark.sql("CURRENT_DATE()").collect()[0][0]
+today_date = spark.sql("SELECT CURRENT_DATE()").collect()[0][0]
 
 # 1. Define janela incremental a partir da última execução em run_metrics
 window_start = spark.sql(f"SELECT DATE '{FULL_START_DATE}'").collect()[0][0]
