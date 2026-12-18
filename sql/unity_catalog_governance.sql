@@ -1,4 +1,65 @@
 -- ============================================================================
+-- DEV: workspace.compras_gov_dev
+-- ============================================================================
+ALTER SCHEMA workspace.compras_gov_dev SET DBPROPERTIES (
+  'comment' = 'Schema de desenvolvimento do pipeline de precos (Bronze, Silver e Gold).'
+);
+
+COMMENT ON TABLE workspace.compras_gov_dev.bronze_prices IS
+  'Bronze: registros brutos da API Compras.gov.br deduplicados por _line_key e dataHoraAtualizacaoItem.';
+COMMENT ON TABLE workspace.compras_gov_dev.silver_prices IS
+  'Silver: transacoes validadas e normalizadas com unidade canonica e valores canonicos.';
+COMMENT ON TABLE workspace.compras_gov_dev.silver_prices_quarantine IS
+  'Quarentena Silver: registros rejeitados com rejection_reason.';
+COMMENT ON TABLE workspace.compras_gov_dev.gold_monthly_prices IS
+  'Gold: serie mensal de precos medios ponderados (sem arredondamento).';
+COMMENT ON TABLE workspace.compras_gov_dev.run_metrics IS
+  'Metricas operacionais por execucao do pipeline.';
+
+ALTER TABLE workspace.compras_gov_dev.gold_monthly_prices ALTER COLUMN codigoItemCatalogo COMMENT 'Codigo do item no catalogo (CATMAT).';
+ALTER TABLE workspace.compras_gov_dev.gold_monthly_prices ALTER COLUMN nomeUnidadeFornecimento COMMENT 'Unidade de fornecimento praticada.';
+ALTER TABLE workspace.compras_gov_dev.gold_monthly_prices ALTER COLUMN mes COMMENT 'Primeiro dia do mes de referencia.';
+ALTER TABLE workspace.compras_gov_dev.gold_monthly_prices ALTER COLUMN unidade_canonica COMMENT 'Unidade canonica do catalogo.';
+ALTER TABLE workspace.compras_gov_dev.gold_monthly_prices ALTER COLUMN valor_medio COMMENT 'Preco medio ponderado sem arredondamento.';
+ALTER TABLE workspace.compras_gov_dev.gold_monthly_prices ALTER COLUMN qtd_transacoes COMMENT 'Quantidade de transacoes validas.';
+ALTER TABLE workspace.compras_gov_dev.gold_monthly_prices ALTER COLUMN quantidade_canonica_total COMMENT 'Quantidade canonica total.';
+ALTER TABLE workspace.compras_gov_dev.gold_monthly_prices ALTER COLUMN qtd_fornecedores COMMENT 'Contagem distinta de fornecedores.';
+
+GRANT USE CATALOG ON CATALOG workspace TO `account users`;
+GRANT USE SCHEMA ON SCHEMA workspace.compras_gov_dev TO `account users`;
+GRANT SELECT ON TABLE workspace.compras_gov_dev.gold_monthly_prices TO `account users`;
+
+-- ============================================================================
+-- PROD: workspace.compras_gov_prod
+-- ============================================================================
+ALTER SCHEMA workspace.compras_gov_prod SET DBPROPERTIES (
+  'comment' = 'Schema de producao do pipeline de precos (Bronze, Silver e Gold).'
+);
+
+COMMENT ON TABLE workspace.compras_gov_prod.bronze_prices IS
+  'Bronze: registros brutos da API Compras.gov.br deduplicados por _line_key e dataHoraAtualizacaoItem.';
+COMMENT ON TABLE workspace.compras_gov_prod.silver_prices IS
+  'Silver: transacoes validadas e normalizadas com unidade canonica e valores canonicos.';
+COMMENT ON TABLE workspace.compras_gov_prod.silver_prices_quarantine IS
+  'Quarentena Silver: registros rejeitados com rejection_reason.';
+COMMENT ON TABLE workspace.compras_gov_prod.gold_monthly_prices IS
+  'Gold: serie mensal de precos medios ponderados (sem arredondamento).';
+COMMENT ON TABLE workspace.compras_gov_prod.run_metrics IS
+  'Metricas operacionais por execucao do pipeline.';
+
+ALTER TABLE workspace.compras_gov_prod.gold_monthly_prices ALTER COLUMN codigoItemCatalogo COMMENT 'Codigo do item no catalogo (CATMAT).';
+ALTER TABLE workspace.compras_gov_prod.gold_monthly_prices ALTER COLUMN nomeUnidadeFornecimento COMMENT 'Unidade de fornecimento praticada.';
+ALTER TABLE workspace.compras_gov_prod.gold_monthly_prices ALTER COLUMN mes COMMENT 'Primeiro dia do mes de referencia.';
+ALTER TABLE workspace.compras_gov_prod.gold_monthly_prices ALTER COLUMN unidade_canonica COMMENT 'Unidade canonica do catalogo.';
+ALTER TABLE workspace.compras_gov_prod.gold_monthly_prices ALTER COLUMN valor_medio COMMENT 'Preco medio ponderado sem arredondamento.';
+ALTER TABLE workspace.compras_gov_prod.gold_monthly_prices ALTER COLUMN qtd_transacoes COMMENT 'Quantidade de transacoes validas.';
+ALTER TABLE workspace.compras_gov_prod.gold_monthly_prices ALTER COLUMN quantidade_canonica_total COMMENT 'Quantidade canonica total.';
+ALTER TABLE workspace.compras_gov_prod.gold_monthly_prices ALTER COLUMN qtd_fornecedores COMMENT 'Contagem distinta de fornecedores.';
+
+GRANT USE CATALOG ON CATALOG workspace TO `account users`;
+GRANT USE SCHEMA ON SCHEMA workspace.compras_gov_prod TO `account users`;
+GRANT SELECT ON TABLE workspace.compras_gov_prod.gold_monthly_prices TO `account users`;
+-- ============================================================================
 -- GOVERNANÇA UNITY CATALOG - COMPRAS GOV DAB (DEV E PROD)
 -- ============================================================================
 
