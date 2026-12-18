@@ -53,7 +53,7 @@ def _safe_int(val, default=0):
 
 started_at = spark.sql("SELECT current_timestamp()").collect()[0][0]
 
-# 1. Catálogo e tabela de conversões
+# 1. Catálogo e conversões
 df_cat_pd = pd.read_csv(CATALOG_CSV, dtype=str)
 df_cat = (
     spark.createDataFrame(df_cat_pd)
@@ -81,7 +81,6 @@ df_conv_raw = (
     )
 )
 
-# Prioriza match exato (source_sigla, canonical_unit); fallback por source_sigla
 w_conv_exact = Window.partitionBy("conv_source_sigla", "conv_canonical_unit").orderBy(
     F.col("conversion_factor").desc()
 )
@@ -103,7 +102,7 @@ df_conv_fallback = (
     )
 )
 
-# 2. Bronze normalizada e deduplicada por _line_key
+# 2. Bronze deduplicada por _line_key
 df_bronze_raw = spark.table(BRONZE_TABLE)
 bronze_cols = set(df_bronze_raw.columns)
 
@@ -164,15 +163,11 @@ df_bronze_dedup = (
     .drop("_rn")
 )
 
-# 3. Enriquecimento com catálogo e conversões + effective_capacity
+# 3. Enriquecimento e capacidade efetiva
 df_joined = (
     df_bronze_dedup.alias("b")
     .join(
-        df_cat.select(
-            "codigoItemCatalogo",
-            "cat_sigla_medida",
-            "unidade_canonica",
-        ).alias("c"),
+        df_cat.select("codigoItemCatalogo", "cat_sigla_medida", "unidade_canonica").alias("c"),
         on="codigoItemCatalogo",
         how="left",
     )
@@ -226,7 +221,7 @@ df_joined = (
     )
 )
 
-# 4. Regras explícitas de rejeição para quarentena
+# 4. Regras de rejeição
 df_flagged = df_joined.withColumn(
     "rejection_reason",
     F.when(F.col("c.codigoItemCatalogo").isNull(), F.lit("MISSING_CATALOG_ITEM"))
@@ -290,7 +285,7 @@ df_quarantine = (
 )
 df_quarantine.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(QUARANTINE_TABLE)
 
-# 6. Silver com conversão canônica sem arredondamento e sem nomes duplicados
+# 6. Silver (sem coluna duplicada e sem arredondamento)
 denom = F.col("effective_capacity") * F.col("resolved_conversion_factor")
 
 df_silver = (
@@ -327,7 +322,7 @@ df_silver = (
 )
 df_silver.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(SILVER_TABLE)
 
-# 7. Métricas operacionais
+# 7. Métricas em run_metrics
 silver_count = _safe_int(spark.table(SILVER_TABLE).count())
 quarantine_count = _safe_int(spark.table(QUARANTINE_TABLE).count())
 reasons_map = {
@@ -336,13 +331,10 @@ reasons_map = {
 }
 win_rows = (
     spark.table(SILVER_TABLE)
-    .agg(
-        F.min("dataResultado").alias("min_dt"),
-        F.max("dataResultado").alias("max_dt"),
-    )
+    .agg(F.min("dataResultado").alias("min_dt"), F.max("dataResultado").alias("max_dt"))
     .collect()
 )
-win = win_rows[0] if win_rows else {"min_dt": None, "max_dt": None}
+win = win_rows[0] if win_rows else None
 window_start = _safe_date(win["min_dt"] if win is not None else None)
 window_end = _safe_date(win["max_dt"] if win is not None else None)
 
