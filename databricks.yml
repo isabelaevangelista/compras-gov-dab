@@ -23,7 +23,7 @@ targets:
     mode: development
     default: true
     workspace:
-      host: https://dbc-8c0le5ea-8c43.cloud.databricks.com
+      host: https://dbc-8c0fe5ea-8c43.cloud.databricks.com
     variables:
       catalog: workspace
       schema: compras_gov_dev
@@ -33,7 +33,7 @@ targets:
   prod:
     mode: production
     workspace:
-      host: https://dbc-8c0le5ea-8c43.cloud.databricks.com
+      host: https://dbc-8c0fe5ea-8c43.cloud.databricks.com
     variables:
       catalog: workspace
       schema: compras_gov_prod
