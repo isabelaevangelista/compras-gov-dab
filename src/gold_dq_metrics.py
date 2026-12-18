@@ -33,12 +33,22 @@ started_at = spark.sql("SELECT current_timestamp()").collect()[0][0]
 df_silver = spark.table(SILVER_TABLE)
 silver_total = int(df_silver.count())
 
-df_eligible = df_silver.filter(
-    F.col("dataResultado").isNotNull()
-    & F.col("nomeUnidadeFornecimento").isNotNull()
-    & (F.trim(F.col("nomeUnidadeFornecimento")) != "")
-    & (F.col("canonical_quantity") > 0)
-    & (F.col("canonical_price") > 0)
+df_eligible = (
+    df_silver
+    .withColumn("codigoItemCatalogo", F.trim(F.col("codigoItemCatalogo").cast("string")))
+    .withColumn("nomeUnidadeFornecimento", F.trim(F.col("nomeUnidadeFornecimento").cast("string")))
+    .withColumn("unidade_canonica", F.trim(F.col("unidade_canonica").cast("string")))
+    .filter(
+        F.col("dataResultado").isNotNull()
+        & F.col("codigoItemCatalogo").isNotNull()
+        & (F.col("codigoItemCatalogo") != "")
+        & F.col("nomeUnidadeFornecimento").isNotNull()
+        & (F.col("nomeUnidadeFornecimento") != "")
+        & F.col("canonical_quantity").isNotNull()
+        & F.col("canonical_price").isNotNull()
+        & (F.col("canonical_quantity") > 0)
+        & (F.col("canonical_price") > 0)
+    )
 )
 eligible_total = int(df_eligible.count())
 dropped_rows = max(silver_total - eligible_total, 0)
@@ -46,15 +56,23 @@ dropped_rows = max(silver_total - eligible_total, 0)
 df_gold = (
     df_eligible
     .withColumn("mes", F.trunc(F.col("dataResultado"), "month"))
-    .groupBy("codigoItemCatalogo", "nomeUnidadeFornecimento", "mes", "unidade_canonica")
+    .groupBy("codigoItemCatalogo", "nomeUnidadeFornecimento", "mes")
     .agg(
+        F.first("unidade_canonica", ignorenulls=True).alias("unidade_canonica"),
         (
             F.sum(F.col("canonical_quantity") * F.col("canonical_price"))
             / F.sum(F.col("canonical_quantity"))
         ).alias("valor_medio"),
         F.count("*").alias("qtd_transacoes"),
         F.sum("canonical_quantity").alias("quantidade_canonica_total"),
-        F.countDistinct("niFornecedor").alias("qtd_fornecedores"),
+        F.countDistinct(
+            F.when(
+                F.col("niFornecedor").isNotNull() & (F.trim(F.col("niFornecedor").cast("string")) != ""),
+                F.trim(F.col("niFornecedor").cast("string")),
+            )
+        ).alias("qtd_fornecedores"),
+        F.current_timestamp().alias("_updated_at"),
+        F.lit(str(PARENT_RUN_ID) if PARENT_RUN_ID else None).alias("source_run_id"),
     )
 )
 
