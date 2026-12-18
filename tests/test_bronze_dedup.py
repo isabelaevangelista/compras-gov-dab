@@ -1,4 +1,38 @@
-from src.bronze_dedup import deduplicate_bronze_records, should_update_bronze_row
+from src.bronze_dedup import (
+    build_line_key,
+    deduplicate_bronze_records,
+    parse_update_timestamp,
+    should_update_bronze_row,
+)
+
+
+def test_build_line_key_prefers_id_compra_item():
+    key = build_line_key({
+        "codigoItemCatalogo": "445123",
+        "idCompraItem": "98765",
+        "idCompra": "111",
+        "idItemCompra": "222",
+    })
+    assert key == "445123_ITEM_98765"
+
+
+def test_build_line_key_fallback_compra_e_item():
+    key = build_line_key({
+        "codigoItemCatalogo": "445123",
+        "idCompra": "111",
+        "idItemCompra": "222",
+    })
+    assert key == "445123_111_222"
+
+
+def test_parse_update_timestamp_normalizes_timezone():
+    dt_z = parse_update_timestamp("2025-05-01T12:00:00Z")
+    dt_sp = parse_update_timestamp("2025-05-01T09:00:00-03:00")
+    assert dt_z is not None
+    assert dt_sp is not None
+    assert dt_z == dt_sp
+    assert parse_update_timestamp("") is None
+    assert parse_update_timestamp(None) is None
 
 
 def test_deduplicate_keeps_newest_data_hora_atualizacao_item():
