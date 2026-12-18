@@ -34,6 +34,7 @@ targets:
     mode: production
     workspace:
       host: https://dbc-8c0fe5ea-8c43.cloud.databricks.com
+      root_path: /Workspace/Users/isabelaevangelista17@gmail.com/.bundle/${bundle.name}/${bundle.target}
     variables:
       catalog: workspace
       schema: compras_gov_prod
