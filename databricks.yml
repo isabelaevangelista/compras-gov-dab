@@ -1,1 +1,44 @@
+bundle:
+  name: compras_gov_pipeline
 
+variables:
+  catalog:
+    description: Unity Catalog name
+    default: workspace
+  schema:
+    description: Target schema for pipeline tables
+    default: compras_gov_dev
+  raw_volume_path:
+    description: Volume path containing catalog and conversion CSVs
+    default: /Volumes/workspace/compras_gov_dev/raw_inputs
+  mode:
+    description: Execution mode (full or incremental)
+    default: incremental
+  parent_run_id:
+    description: Optional run identifier shared across job tasks
+    default: ""
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-8c0le5ea-8c43.cloud.databricks.com
+    variables:
+      catalog: workspace
+      schema: compras_gov_dev
+      raw_volume_path: /Volumes/workspace/compras_gov_dev/raw_inputs
+      mode: incremental
+
+  prod:
+    mode: production
+    workspace:
+      host: https://dbc-8c0le5ea-8c43.cloud.databricks.com
+    variables:
+      catalog: workspace
+      schema: compras_gov_prod
+      raw_volume_path: /Volumes/workspace/compras_gov_prod/raw_inputs
+      mode: full
+
+include:
+  - resources/*.yml
