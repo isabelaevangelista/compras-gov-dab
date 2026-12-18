@@ -79,6 +79,21 @@ def _to_int_or_none(value, default: int | None = None):
         return default
 
 
+def _serialize_rejected_payload(rejected_payload: dict | str | None) -> str:
+    if rejected_payload is None:
+        return json.dumps({}, ensure_ascii=False)
+    if isinstance(rejected_payload, str):
+        text = rejected_payload.strip()
+        if not text:
+            return json.dumps({}, ensure_ascii=False)
+        try:
+            parsed = json.loads(text)
+            return json.dumps(parsed, ensure_ascii=False, default=str)
+        except Exception:
+            return json.dumps({"raw_message": text}, ensure_ascii=False)
+    return json.dumps(rejected_payload, ensure_ascii=False, default=str)
+
+
 def get_pipeline_params(dbutils):
     defaults = [
         ("catalog", "workspace"),
@@ -103,6 +118,26 @@ def get_pipeline_params(dbutils):
     }
 
 
+def ensure_run_metrics_table(spark, run_metrics_table: str):
+    spark.sql(f"""
+        CREATE TABLE IF NOT EXISTS {run_metrics_table} (
+          run_id STRING,
+          mode STRING,
+          started_at TIMESTAMP,
+          finished_at TIMESTAMP,
+          window_start DATE,
+          window_end DATE,
+          records_extracted BIGINT,
+          bronze_inserted BIGINT,
+          bronze_updated BIGINT,
+          rejected_rows_by_reason STRING,
+          gold_rows BIGINT,
+          failed_requests_count BIGINT
+        )
+        USING DELTA
+    """)
+
+
 def append_run_metric(
     spark,
     run_metrics_table: str,
@@ -114,11 +149,13 @@ def append_run_metric(
     records_extracted=None,
     bronze_inserted=None,
     bronze_updated=None,
-    rejected_payload: dict | None = None,
+    rejected_payload: dict | str | None = None,
     gold_rows=None,
     failed_requests_count: int = 0,
     run_id: str | None = None,
 ):
+    ensure_run_metrics_table(spark, run_metrics_table)
+
     actual_run_id = str(run_id) if run_id else str(uuid.uuid4())
     row = [(
         actual_run_id,
@@ -130,10 +167,22 @@ def append_run_metric(
         _to_int_or_none(records_extracted, default=None),
         _to_int_or_none(bronze_inserted, default=None),
         _to_int_or_none(bronze_updated, default=None),
-        json.dumps(rejected_payload or {}, ensure_ascii=False, default=str),
+        _serialize_rejected_payload(rejected_payload),
         _to_int_or_none(gold_rows, default=None),
         _to_int_or_none(failed_requests_count, default=0),
     )]
+
     df_log = spark.createDataFrame(row, schema=RUN_METRICS_SCHEMA)
-    df_log.write.format("delta").mode("append").option("mergeSchema", "true").saveAsTable(run_metrics_table)
+
+    # Garante ordem exata das colunas caso a tabela já exista no catálogo
+    target_cols = [f.name for f in spark.table(run_metrics_table).schema.fields]
+    missing_cols = [f.name for f in RUN_METRICS_SCHEMA.fields if f.name not in target_cols]
+    if missing_cols:
+        raise RuntimeError(
+            f"Tabela {run_metrics_table} está sem colunas obrigatórias: {missing_cols}. "
+            "Alinhe o DDL antes de fazer append."
+        )
+
+    df_aligned = df_log.select(*[c for c in target_cols if c in df_log.columns])
+    df_aligned.write.format("delta").mode("append").saveAsTable(run_metrics_table)
     return actual_run_id
