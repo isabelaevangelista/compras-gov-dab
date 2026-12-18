@@ -1,4 +1,6 @@
+from datetime import date, datetime
 import json
+import math
 import uuid
 from pyspark.sql.types import DateType, LongType, StringType, StructField, StructType, TimestampType
 
@@ -16,6 +18,65 @@ RUN_METRICS_SCHEMA = StructType([
     StructField("gold_rows", LongType(), True),
     StructField("failed_requests_count", LongType(), True),
 ])
+
+
+def _to_timestamp_or_none(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _to_date_or_none(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = value.strip()[:10]
+        if not text:
+            return None
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            return None
+    return None
+
+
+def _to_int_or_none(value, default: int | None = None):
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return default
+        return int(value)
+    try:
+        text = str(value).strip()
+        if not text or text.lower() in ("none", "null", "nan", "nat"):
+            return default
+        num = float(text)
+        if math.isnan(num) or math.isinf(num):
+            return default
+        return int(num)
+    except (ValueError, TypeError):
+        return default
 
 
 def get_pipeline_params(dbutils):
@@ -58,21 +119,21 @@ def append_run_metric(
     failed_requests_count: int = 0,
     run_id: str | None = None,
 ):
-    actual_run_id = run_id or str(uuid.uuid4())
+    actual_run_id = str(run_id) if run_id else str(uuid.uuid4())
     row = [(
         actual_run_id,
-        mode,
-        started_at,
-        finished_at,
-        window_start,
-        window_end,
-        records_extracted,
-        bronze_inserted,
-        bronze_updated,
-        json.dumps(rejected_payload or {}, ensure_ascii=False),
-        gold_rows,
-        int(failed_requests_count),
+        str(mode) if mode is not None else None,
+        _to_timestamp_or_none(started_at),
+        _to_timestamp_or_none(finished_at),
+        _to_date_or_none(window_start),
+        _to_date_or_none(window_end),
+        _to_int_or_none(records_extracted, default=None),
+        _to_int_or_none(bronze_inserted, default=None),
+        _to_int_or_none(bronze_updated, default=None),
+        json.dumps(rejected_payload or {}, ensure_ascii=False, default=str),
+        _to_int_or_none(gold_rows, default=None),
+        _to_int_or_none(failed_requests_count, default=0),
     )]
     df_log = spark.createDataFrame(row, schema=RUN_METRICS_SCHEMA)
-    df_log.write.format("delta").mode("append").saveAsTable(run_metrics_table)
+    df_log.write.format("delta").mode("append").option("mergeSchema", "true").saveAsTable(run_metrics_table)
     return actual_run_id
