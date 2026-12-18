@@ -1,4 +1,5 @@
 # Databricks notebook source
+from datetime import date, datetime
 import pandas as pd
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
@@ -19,14 +20,49 @@ RUN_METRICS_TABLE = f"{CATALOG}.{SCHEMA}.run_metrics"
 CATALOG_CSV = f"{RAW_VOLUME_PATH}/public_procurement_catalog_items.csv"
 CONVERSIONS_CSV = f"{RAW_VOLUME_PATH}/public_procurement_unit_conversions.csv"
 
+
+def _safe_date(val):
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, str):
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _safe_int(val, default=0):
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, (int, float)):
+        if pd.isna(val):
+            return default
+        return int(val)
+    try:
+        return int(float(str(val).strip()))
+    except (ValueError, TypeError):
+        return default
+
+
 started_at = spark.sql("SELECT current_timestamp()").collect()[0][0]
 
+df_cat_pd = pd.read_csv(CATALOG_CSV, dtype=str)
 df_cat = (
-    spark.createDataFrame(pd.read_csv(CATALOG_CSV))
-    .withColumn("codigoItemCatalogo", F.col("codigoItemCatalogo").cast("string"))
+    spark.createDataFrame(df_cat_pd)
+    .withColumn("codigoItemCatalogo", F.trim(F.col("codigoItemCatalogo").cast("string")))
+    .filter(F.col("codigoItemCatalogo").isNotNull() & (F.col("codigoItemCatalogo") != ""))
     .dropDuplicates(["codigoItemCatalogo"])
 )
-df_conv = spark.createDataFrame(pd.read_csv(CONVERSIONS_CSV))
+
+df_conv_pd = pd.read_csv(CONVERSIONS_CSV, dtype=str)
+df_conv = spark.createDataFrame(df_conv_pd)
 
 df_bronze_keyed = spark.table(BRONZE_TABLE).withColumn(
     "_line_key",
@@ -70,8 +106,8 @@ df_joined = (
         "effective_capacity",
         F.when(
             F.col("b.capacidadeUnidadeFornecimento").isNotNull()
-            & (F.col("b.capacidadeUnidadeFornecimento") > 0),
-            F.col("b.capacidadeUnidadeFornecimento").cast("double"),
+            & (F.expr("TRY_CAST(b.capacidadeUnidadeFornecimento AS DOUBLE)") > 0),
+            F.expr("TRY_CAST(b.capacidadeUnidadeFornecimento AS DOUBLE)"),
         ).otherwise(F.lit(1.0)),
     )
     .withColumn(
@@ -82,7 +118,7 @@ df_joined = (
         df_conv.select(
             F.col("source_sigla").alias("conv_source_sigla"),
             F.col("canonical_unit").alias("conv_canonical_unit"),
-            F.col("conversion_factor").cast("double").alias("conversion_factor"),
+            F.expr("TRY_CAST(conversion_factor AS DOUBLE)").alias("conversion_factor"),
         ).alias("u"),
         (F.upper(F.trim(F.col("sigla_origem_unidade"))) == F.upper(F.trim(F.col("u.conv_source_sigla"))))
         & (F.upper(F.trim(F.col("c.unidade_canonica"))) == F.upper(F.trim(F.col("u.conv_canonical_unit")))),
@@ -102,11 +138,17 @@ df_flagged = df_joined.withColumn(
     .when(F.col("b.dataResultado") < F.lit("2021-01-01").cast("date"), F.lit("INVALID_HISTORICAL_DATE"))
     .when(
         F.col("b.capacidadeUnidadeFornecimento").isNotNull()
-        & (F.col("b.capacidadeUnidadeFornecimento") < 0),
+        & (F.expr("TRY_CAST(b.capacidadeUnidadeFornecimento AS DOUBLE)") < 0),
         F.lit("NEGATIVE_CAPACITY"),
     )
-    .when(F.col("b.quantidade").isNull() | (F.col("b.quantidade") <= 0), F.lit("NON_POSITIVE_QUANTITY"))
-    .when(F.col("b.precoUnitario").isNull() | (F.col("b.precoUnitario") <= 0), F.lit("NON_POSITIVE_PRICE"))
+    .when(
+        F.col("b.quantidade").isNull() | (F.expr("TRY_CAST(b.quantidade AS DOUBLE)") <= 0),
+        F.lit("NON_POSITIVE_QUANTITY"),
+    )
+    .when(
+        F.col("b.precoUnitario").isNull() | (F.expr("TRY_CAST(b.precoUnitario AS DOUBLE)") <= 0),
+        F.lit("NON_POSITIVE_PRICE"),
+    )
     .when(
         F.col("u.conversion_factor").isNull() | (F.col("u.conversion_factor") <= 0),
         F.lit("MISSING_UNIT_CONVERSION"),
@@ -138,8 +180,8 @@ denom = F.col("effective_capacity") * F.col("u.conversion_factor")
 
 df_silver = (
     df_flagged.filter(F.col("rejection_reason").isNull())
-    .withColumn("canonical_quantity", F.col("b.quantidade") * denom)
-    .withColumn("canonical_price", F.col("b.precoUnitario") / denom)
+    .withColumn("canonical_quantity", F.expr("TRY_CAST(b.quantidade AS DOUBLE)") * denom)
+    .withColumn("canonical_price", F.expr("TRY_CAST(b.precoUnitario AS DOUBLE)") / denom)
     .select(
         F.col("b.idCompra").alias("idCompra"),
         F.col("b.idItemCompra").alias("idItemCompra"),
@@ -167,26 +209,33 @@ df_silver = (
 )
 df_silver.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(SILVER_TABLE)
 
-silver_count = spark.table(SILVER_TABLE).count()
-quarantine_count = spark.table(QUARANTINE_TABLE).count()
+silver_count = _safe_int(spark.table(SILVER_TABLE).count())
+quarantine_count = _safe_int(spark.table(QUARANTINE_TABLE).count())
 reasons_map = {
-    r["rejection_reason"]: int(r["count"])
+    str(r["rejection_reason"]): _safe_int(r["count"])
     for r in spark.table(QUARANTINE_TABLE).groupBy("rejection_reason").count().collect()
 }
-win = spark.table(SILVER_TABLE).agg(
-    F.min("dataResultado").alias("min_dt"),
-    F.max("dataResultado").alias("max_dt"),
-).collect()[0]
+win_rows = (
+    spark.table(SILVER_TABLE)
+    .agg(
+        F.min("dataResultado").alias("min_dt"),
+        F.max("dataResultado").alias("max_dt"),
+    )
+    .collect()
+)
+win = win_rows[0] if win_rows else {"min_dt": None, "max_dt": None}
+window_start = _safe_date(win["min_dt"] if isinstance(win, dict) or hasattr(win, "__getitem__") else None)
+window_end = _safe_date(win["max_dt"] if isinstance(win, dict) or hasattr(win, "__getitem__") else None)
 
 finished_at = spark.sql("SELECT current_timestamp()").collect()[0][0]
 payload = {
     "layer": "silver_quarantine",
-    "silver_rows": int(silver_count),
-    "quarantine_rows": int(quarantine_count),
+    "silver_rows": silver_count,
+    "quarantine_rows": quarantine_count,
     "rejected_rows_by_reason": reasons_map,
 }
 if PARENT_RUN_ID:
-    payload["parent_run_id"] = PARENT_RUN_ID
+    payload["parent_run_id"] = str(PARENT_RUN_ID)
 
 run_id = append_run_metric(
     spark=spark,
@@ -194,8 +243,8 @@ run_id = append_run_metric(
     mode="silver_quarantine_update",
     started_at=started_at,
     finished_at=finished_at,
-    window_start=win["min_dt"],
-    window_end=win["max_dt"],
+    window_start=window_start,
+    window_end=window_end,
     rejected_payload=payload,
     failed_requests_count=0,
 )
