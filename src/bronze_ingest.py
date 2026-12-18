@@ -155,6 +155,33 @@ if rows:
     )
 
     if spark.catalog.tableExists(BRONZE_TABLE):
+        target_cols = set(spark.table(BRONZE_TABLE).columns)
+        if "_line_key" not in target_cols:
+            # recria bronze_prices já com _line_key a partir do lote atual ou backfill
+            (
+                spark.table(BRONZE_TABLE)
+                .withColumn(
+                    "_line_key",
+                    F.when(
+                        F.col("idCompraItem").isNotNull(),
+                        F.concat_ws("_", F.col("codigoItemCatalogo"), F.lit("ITEM"), F.col("idCompraItem")),
+                    ).otherwise(
+                        F.concat_ws(
+                            "_",
+                            F.col("codigoItemCatalogo"),
+                            F.coalesce(F.col("idCompra"), F.lit("NULL")),
+                            F.coalesce(F.col("idItemCompra"), F.lit("NULL")),
+                        )
+                    ),
+                )
+                .write.format("delta")
+                .mode("overwrite")
+                .option("overwriteSchema", "true")
+                .saveAsTable(BRONZE_TABLE)
+    )
+
+
+    if spark.catalog.tableExists(BRONZE_TABLE):
         before_count = spark.table(BRONZE_TABLE).count()
         delta_bronze = DeltaTable.forName(spark, BRONZE_TABLE)
         (
