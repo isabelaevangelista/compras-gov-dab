@@ -6,6 +6,7 @@ import pandas as pd
 import requests
 from delta.tables import DeltaTable
 from pyspark.sql import functions as F
+from pyspark.sql.window import Window
 
 from common_params import append_run_metric, get_pipeline_params
 
@@ -50,7 +51,9 @@ if MODE == "incremental" and spark.catalog.tableExists(RUN_METRICS_TABLE):
         if row["rejected_rows_by_reason"]:
             try:
                 prev_payload = json.loads(row["rejected_rows_by_reason"])
-                retry_codes_from_prev = [str(c).strip() for c in prev_payload.get("failed_codes", []) if str(c).strip()]
+                retry_codes_from_prev = [
+                    str(c).strip() for c in prev_payload.get("failed_codes", []) if str(c).strip()
+                ]
             except Exception:
                 pass
 
@@ -71,6 +74,7 @@ CREATE TABLE IF NOT EXISTS {FAILED_REQUESTS_TABLE} (
   source_run_id STRING
 )
 USING DELTA
+COMMENT 'Fila persistente de códigos com falha na ingestão Bronze para reprocessamento automático.'
 """)
 
 pending_failed_codes = [
@@ -167,12 +171,13 @@ for code in codes_to_fetch:
             if not batch:
                 break
             for r in batch:
-                r["codigoItemCatalogo"] = str(r.get("codigoItemCatalogo") or code)
+                item = dict(r)
+                item["codigoItemCatalogo"] = str(item.get("codigoItemCatalogo") or code).strip()
                 for col_name in ("idCompra", "idItemCompra", "idCompraItem", "niFornecedor"):
-                    r[col_name] = str(r[col_name]) if r.get(col_name) is not None else None
-            rows.extend(batch)
+                    item[col_name] = str(item[col_name]).strip() if item.get(col_name) is not None else None
+                rows.append(item)
             remaining = payload.get("paginasRestantes", 0)
-            if remaining is None or remaining <= 0:
+            if remaining is None or int(remaining) <= 0:
                 break
             page += 1
             time.sleep(0.15)
@@ -252,75 +257,122 @@ if resolved_candidates:
             t.resolved_at = current_timestamp()
     """)
 
-# 6. MERGE idempotente + contagem real de inseridos/atualizados
+# 6. Deduplicação por _line_key + dataHoraAtualizacaoItem e MERGE idempotente
 bronze_inserted = 0
 bronze_updated = 0
 
 if rows:
-    df_batch = (
-        spark.createDataFrame(pd.DataFrame(rows))
-        .withColumn("_ingested_at", F.current_timestamp())
+    pdf_rows = pd.DataFrame(rows).astype(str)
+    df_raw = (
+        spark.createDataFrame(pdf_rows)
+        .replace({"None": None, "none": None, "nan": None, "NaN": None, "NaT": None, "": None})
+    )
+
+    df_staged = (
+        df_raw
+        .withColumn(
+            "dataHoraAtualizacaoItem",
+            F.coalesce(
+                F.expr("TRY_TO_TIMESTAMP(dataHoraAtualizacaoItem)"),
+                F.expr("TRY_CAST(dataHoraAtualizacaoItem AS TIMESTAMP)"),
+            ),
+        )
         .withColumn(
             "_line_key",
             F.when(
-                F.col("idCompraItem").isNotNull(),
-                F.concat_ws("_", F.col("codigoItemCatalogo"), F.lit("ITEM"), F.col("idCompraItem")),
+                F.col("idCompraItem").isNotNull() & (F.trim(F.col("idCompraItem")) != ""),
+                F.concat_ws("_", F.trim(F.col("codigoItemCatalogo")), F.lit("ITEM"), F.trim(F.col("idCompraItem"))),
             ).otherwise(
                 F.concat_ws(
                     "_",
-                    F.col("codigoItemCatalogo"),
-                    F.coalesce(F.col("idCompra"), F.lit("NULL")),
-                    F.coalesce(F.col("idItemCompra"), F.lit("NULL")),
+                    F.trim(F.col("codigoItemCatalogo")),
+                    F.coalesce(F.trim(F.col("idCompra")), F.lit("NULL")),
+                    F.coalesce(F.trim(F.col("idItemCompra")), F.lit("NULL")),
                 )
             ),
         )
-        .dropDuplicates(["_line_key"])
+        .withColumn("_ingested_at", F.current_timestamp())
+    )
+
+    w_dedup = Window.partitionBy("_line_key").orderBy(
+        F.col("dataHoraAtualizacaoItem").desc_nulls_last(),
+        F.col("_ingested_at").desc_nulls_last(),
+    )
+    df_batch = (
+        df_staged
+        .withColumn("_rn", F.row_number().over(w_dedup))
+        .filter(F.col("_rn") == 1)
+        .drop("_rn")
     )
 
     if spark.catalog.tableExists(BRONZE_TABLE):
         target_cols = set(spark.table(BRONZE_TABLE).columns)
         if "_line_key" not in target_cols:
-            (
+            df_backfill = (
                 spark.table(BRONZE_TABLE)
+                .withColumn(
+                    "dataHoraAtualizacaoItem",
+                    F.coalesce(
+                        F.expr("TRY_TO_TIMESTAMP(CAST(dataHoraAtualizacaoItem AS STRING))"),
+                        F.col("dataHoraAtualizacaoItem").cast("timestamp"),
+                    ),
+                )
                 .withColumn(
                     "_line_key",
                     F.when(
-                        F.col("idCompraItem").isNotNull(),
-                        F.concat_ws("_", F.col("codigoItemCatalogo"), F.lit("ITEM"), F.col("idCompraItem")),
+                        F.col("idCompraItem").isNotNull() & (F.trim(F.col("idCompraItem")) != ""),
+                        F.concat_ws("_", F.trim(F.col("codigoItemCatalogo")), F.lit("ITEM"), F.trim(F.col("idCompraItem"))),
                     ).otherwise(
                         F.concat_ws(
                             "_",
-                            F.col("codigoItemCatalogo"),
-                            F.coalesce(F.col("idCompra"), F.lit("NULL")),
-                            F.coalesce(F.col("idItemCompra"), F.lit("NULL")),
+                            F.trim(F.col("codigoItemCatalogo")),
+                            F.coalesce(F.trim(F.col("idCompra")), F.lit("NULL")),
+                            F.coalesce(F.trim(F.col("idItemCompra")), F.lit("NULL")),
                         )
                     ),
                 )
-                .write.format("delta")
-                .mode("overwrite")
-                .option("overwriteSchema", "true")
-                .saveAsTable(BRONZE_TABLE)
             )
+            w_bf = Window.partitionBy("_line_key").orderBy(F.col("dataHoraAtualizacaoItem").desc_nulls_last())
+            df_backfill = (
+                df_backfill
+                .withColumn("_rn", F.row_number().over(w_bf))
+                .filter(F.col("_rn") == 1)
+                .drop("_rn")
+            )
+            df_backfill.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(BRONZE_TABLE)
 
-    if spark.catalog.tableExists(BRONZE_TABLE):
-        before_count = spark.table(BRONZE_TABLE).count()
-        delta_bronze = DeltaTable.forName(spark, BRONZE_TABLE)
-        (
-            delta_bronze.alias("t")
-            .merge(df_batch.alias("s"), "t._line_key = s._line_key")
-            .whenMatchedUpdateAll(
-                condition="s.dataHoraAtualizacaoItem > t.dataHoraAtualizacaoItem OR t.dataHoraAtualizacaoItem IS NULL"
-            )
-            .whenNotMatchedInsertAll()
-            .execute()
+        target_schema_cols = [c for c in spark.table(BRONZE_TABLE).columns if c in df_batch.columns and c != "_line_key"]
+        update_assignments = ", ".join([f"t.{c} = s.{c}" for c in target_schema_cols])
+        insert_cols = ", ".join(["_line_key"] + target_schema_cols)
+        insert_vals = ", ".join(["s._line_key"] + [f"s.{c}" for c in target_schema_cols])
+
+        df_batch.createOrReplaceTempView("stg_bronze_merge")
+        spark.sql(f"""
+            MERGE INTO {BRONZE_TABLE} AS t
+            USING stg_bronze_merge AS s
+            ON t._line_key = s._line_key
+            WHEN MATCHED AND (
+                s.dataHoraAtualizacaoItem IS NOT NULL
+                AND (
+                    t.dataHoraAtualizacaoItem IS NULL
+                    OR s.dataHoraAtualizacaoItem > t.dataHoraAtualizacaoItem
+                )
+            ) THEN UPDATE SET
+                {update_assignments}
+            WHEN NOT MATCHED THEN INSERT ({insert_cols})
+            VALUES ({insert_vals})
+        """)
+
+        hist = spark.sql(
+            f"DESCRIBE HISTORY {BRONZE_TABLE} LIMIT 20"
+        ).collect()
+        merge_entry = next(
+            (h for h in hist if h["operation"] == "MERGE" and h["operationMetrics"]),
+            None,
         )
-        after_count = spark.table(BRONZE_TABLE).count()
-        bronze_inserted = max(after_count - before_count, 0)
-
-        hist = spark.sql(f"DESCRIBE HISTORY {BRONZE_TABLE} LIMIT 1").collect()
-        if hist and hist[0]["operationMetrics"]:
-            op_metrics = hist[0]["operationMetrics"]
-            bronze_inserted = int(op_metrics.get("numTargetRowsInserted", bronze_inserted))
+        if merge_entry:
+            op_metrics = merge_entry["operationMetrics"]
+            bronze_inserted = int(op_metrics.get("numTargetRowsInserted", 0))
             bronze_updated = int(op_metrics.get("numTargetRowsUpdated", 0))
     else:
         df_batch.write.format("delta").mode("overwrite").saveAsTable(BRONZE_TABLE)
