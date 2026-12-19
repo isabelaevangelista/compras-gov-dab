@@ -1,1 +1,124 @@
+dataContractSpecification: 0.9.3
+id: urn:datacontract:compras-gov:gold-monthly-prices
+info:
+  title: Gold Monthly Prices - Compras Públicas
+  version: 1.0.0
+  status: active
+  description: >
+    Série temporal mensal de preços médios ponderados por item de catálogo
+    construída a partir de compras públicas homologadas na API
+    Dados Abertos Compras.gov.br e sem arredondamentos na camada Gold.
+  owner: Isabela Maria Evangelista (Data Engineering)
+  contact:
+    name: Isabela Maria Evangelista
+    email: isabelaevangelista17@gmail.com
 
+servers:
+  production:
+    type: databricks
+    catalog: workspace
+    schema: compras_gov_prod
+    table: gold_monthly_prices
+  development:
+    type: databricks
+    catalog: workspace
+    schema: compras_gov_dev
+    table: gold_monthly_prices
+
+terms:
+  usage: >
+    Consumo analítico e dashboards de referência de preços para planejamento de
+    contratações públicas. Não aplicar arredondamento prévio antes de cálculos
+    agregados downstream.
+  limitations: >
+    Dependente da disponibilidade e latência de atualização da API pública
+    dadosabertos.compras.gov.br; registros com falha transitória permanecem em
+    bronze_failed_requests até reprocessamento bem-sucedido.
+  billing: free-internal
+  noticePeriod: P7D
+
+models:
+  gold_monthly_prices:
+    description: Agregação mensal por item de catálogo e unidade normalizada.
+    type: table
+    fields:
+      codigoItemCatalogo:
+        type: string
+        required: true
+        primaryKey: true
+        description: Código identificador do item no catálogo CATMAT.
+        examples: ["446825", "150515"]
+      ano_mes:
+        type: string
+        required: true
+        primaryKey: true
+        description: Competência mensal da compra no formato YYYY-MM.
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      unidade_normalizada:
+        type: string
+        required: true
+        primaryKey: true
+        description: Unidade de medida padronizada via tabela de conversão.
+      preco_medio_ponderado:
+        type: double
+        required: true
+        description: Média ponderada pela quantidade adquirida (sem arredondamento).
+        minimum: 0.000001
+      quantidade_total:
+        type: double
+        required: true
+        description: Soma das quantidades válidas no mês.
+        minimum: 0.000001
+      total_compras:
+        type: bigint
+        required: true
+        description: Contagem de itens de compra válidos considerados na agregação.
+        minimum: 1
+      updated_at:
+        type: timestamp
+        required: true
+        description: Timestamp UTC de geração/atualização do registro na Gold.
+
+quality:
+  type: sql
+  specification:
+    - name: unique_grain
+      description: Nenhuma duplicidade na chave composta da Gold.
+      query: |
+        SELECT COUNT(*) - COUNT(DISTINCT codigoItemCatalogo, ano_mes, unidade_normalizada)
+        FROM workspace.compras_gov_prod.gold_monthly_prices
+      mustBe: 0
+    - name: positive_weighted_price
+      description: Preço médio ponderado estritamente positivo e não nulo.
+      query: |
+        SELECT COUNT(*)
+        FROM workspace.compras_gov_prod.gold_monthly_prices
+        WHERE preco_medio_ponderado IS NULL OR preco_medio_ponderado <= 0
+      mustBe: 0
+    - name: no_unquarantined_invalid_records
+      description: Nenhum registro rejeitado na Silver vaza para a Gold.
+      query: |
+        SELECT COUNT(*)
+        FROM workspace.compras_gov_prod.gold_monthly_prices
+        WHERE quantidade_total IS NULL OR quantidade_total <= 0
+      mustBe: 0
+
+servicelevels:
+  availability:
+    description: Disponível 24x7 via Databricks SQL / Unity Catalog.
+    percentage: 99.5%
+  freshness:
+    description: Atualizado a cada execução agendada ou sob demanda do job Lakeflow.
+    threshold: 24h
+  retention:
+    description: Histórico Delta Lake mantido com Time Travel padrão (30 dias).
+    period: P30D
+
+governance:
+  unityCatalog:
+    permissions:
+      - principal: account users
+        privileges: ["USE CATALOG", "USE SCHEMA", "SELECT"]
+    schemaEvolution: >
+      Alterações aditivas (novas métricas opcionais) mantêm versão minor; remoção
+      ou renomeação de campos exige bump major e aviso prévio de 7 dias.
