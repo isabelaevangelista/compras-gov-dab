@@ -1,0 +1,17 @@
+env,check_name,tabela_ou_chave,valor
+dev,duplicates_line_key,bronze_prices,0
+dev,exact_duplicate_rows,gold_monthly_prices,0
+dev,exact_duplicate_rows,silver_prices,0
+dev,row_count,bronze_failed_requests,0
+dev,row_count,bronze_prices,27808
+dev,row_count,gold_monthly_prices,6191
+dev,row_count,silver_prices,27696
+dev,row_count,silver_prices_quarantine,112
+prod,duplicates_line_key,bronze_prices,0
+prod,exact_duplicate_rows,gold_monthly_prices,0
+prod,exact_duplicate_rows,silver_prices,0
+prod,row_count,bronze_failed_requests,0
+prod,row_count,bronze_prices,27809
+prod,row_count,gold_monthly_prices,6191
+prod,row_count,silver_prices,27697
+prod,row_count,silver_prices_quarantine,112

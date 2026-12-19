@@ -1,0 +1,15 @@
+table_catalog,table_schema,table_name,table_type,comment
+workspace,compras_gov_dev,bronze_failed_requests,MANAGED,Fila persistente de códigos de catálogo com falha na API para reprocessamento automático nas execuções seguintes.
+workspace,compras_gov_dev,bronze_prices,MANAGED,Bronze: registros brutos da API Compras.gov.br deduplicados por _line_key e dataHoraAtualizacaoItem.
+workspace,compras_gov_dev,dq_expectations_results,MANAGED,null
+workspace,compras_gov_dev,gold_monthly_prices,MANAGED,Gold: serie mensal de precos medios ponderados (sem arredondamento).
+workspace,compras_gov_dev,run_metrics,MANAGED,Metricas operacionais por execucao do pipeline.
+workspace,compras_gov_dev,silver_prices,MANAGED,Silver: transacoes validadas e normalizadas com unidade canonica e valores canonicos.
+workspace,compras_gov_dev,silver_prices_quarantine,MANAGED,Quarentena Silver: registros rejeitados com rejection_reason.
+workspace,compras_gov_prod,bronze_failed_requests,MANAGED,Fila persistente de códigos com falha na ingestão Bronze para reprocessamento automático.
+workspace,compras_gov_prod,bronze_prices,MANAGED,Bronze: registros brutos da API Compras.gov.br deduplicados por _line_key e dataHoraAtualizacaoItem.
+workspace,compras_gov_prod,dq_expectations_results,MANAGED,null
+workspace,compras_gov_prod,gold_monthly_prices,MANAGED,Gold: serie mensal de precos medios ponderados (sem arredondamento).
+workspace,compras_gov_prod,run_metrics,MANAGED,Metricas operacionais por execucao do pipeline.
+workspace,compras_gov_prod,silver_prices,MANAGED,Silver: transacoes validadas e normalizadas com unidade canonica e valores canonicos.
+workspace,compras_gov_prod,silver_prices_quarantine,MANAGED,Quarentena Silver: registros rejeitados com rejection_reason.
