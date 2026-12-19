@@ -387,10 +387,11 @@ if rows:
     )
 
     if spark.catalog.tableExists(BRONZE_TABLE):
-        target_cols = set(spark.table(BRONZE_TABLE).columns)
+        target_df = spark.table(BRONZE_TABLE)
+        target_cols = set(target_df.columns)
         if "_line_key" not in target_cols:
             df_backfill = (
-                spark.table(BRONZE_TABLE)
+                target_df
                 .withColumn(
                     "dataHoraAtualizacaoItem",
                     F.coalesce(
@@ -421,13 +422,63 @@ if rows:
                 .drop("_rn")
             )
             df_backfill.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(BRONZE_TABLE)
+            target_df = spark.table(BRONZE_TABLE)
 
-        target_schema_cols = [c for c in spark.table(BRONZE_TABLE).columns if c in df_batch.columns and c != "_line_key"]
-        update_assignments = ", ".join([f"t.{c} = s.{c}" for c in target_schema_cols])
-        insert_cols = ", ".join(["_line_key"] + target_schema_cols)
-        insert_vals = ", ".join(["s._line_key"] + [f"s.{c}" for c in target_schema_cols])
+        # Corrige colunas VOID/NullType (ex.: nomeUnidadeMedida) antes do MERGE
+        bronze_fields = {f.name: f.dataType.simpleString().lower() for f in target_df.schema.fields}
+        void_cols = [c for c, t in bronze_fields.items() if t in ("void", "null")]
 
-        df_batch.createOrReplaceTempView("stg_bronze_merge")
+        if void_cols:
+            for col_name in void_cols:
+                try:
+                    spark.sql(f"ALTER TABLE {BRONZE_TABLE} ALTER COLUMN `{col_name}` TYPE STRING")
+                except Exception:
+                    pass
+
+            target_df = spark.table(BRONZE_TABLE)
+            bronze_fields = {f.name: f.dataType.simpleString().lower() for f in target_df.schema.fields}
+            void_cols = [c for c, t in bronze_fields.items() if t in ("void", "null")]
+
+            if void_cols:
+                # Fallback quando o Delta/UC não permite ALTER COLUMN de VOID direto:
+                # regrava a tabela preservando dados e convertendo colunas VOID para STRING.
+                select_exprs = []
+                for f in target_df.schema.fields:
+                    if f.name in void_cols:
+                        select_exprs.append(F.col(f.name).cast("string").alias(f.name))
+                    else:
+                        select_exprs.append(F.col(f.name))
+                (
+                    target_df
+                    .select(*select_exprs)
+                    .write.format("delta")
+                    .mode("overwrite")
+                    .option("overwriteSchema", "true")
+                    .saveAsTable(BRONZE_TABLE)
+                )
+                target_df = spark.table(BRONZE_TABLE)
+                bronze_fields = {f.name: f.dataType.simpleString().lower() for f in target_df.schema.fields}
+
+        # Garante compatibilidade de tipo STRING nas colunas do batch que são STRING no destino
+        df_merge_src = df_batch
+        for col_name in df_batch.columns:
+            if col_name == "_line_key":
+                continue
+            target_type = bronze_fields.get(col_name, "")
+            if target_type == "string":
+                df_merge_src = df_merge_src.withColumn(col_name, F.col(col_name).cast("string"))
+            elif target_type == "timestamp" and col_name == "dataHoraAtualizacaoItem":
+                df_merge_src = df_merge_src.withColumn(col_name, F.col(col_name).cast("timestamp"))
+
+        target_schema_cols = [
+            c for c in target_df.columns
+            if c in df_merge_src.columns and c != "_line_key"
+        ]
+        update_assignments = ", ".join([f"t.`{c}` = s.`{c}`" for c in target_schema_cols])
+        insert_cols = ", ".join(["`_line_key`"] + [f"`{c}`" for c in target_schema_cols])
+        insert_vals = ", ".join(["s.`_line_key`"] + [f"s.`{c}`" for c in target_schema_cols])
+
+        df_merge_src.createOrReplaceTempView("stg_bronze_merge")
         spark.sql(f"""
             MERGE INTO {BRONZE_TABLE} AS t
             USING stg_bronze_merge AS s
@@ -469,23 +520,4 @@ run_id = append_run_metric(
     window_start=window_start,
     window_end=window_end,
     records_extracted=records_extracted,
-    bronze_inserted=bronze_inserted,
-    bronze_updated=bronze_updated,
-    rejected_payload={
-        "layer": "bronze",
-        "mode": MODE,
-        "overlap_days": OVERLAP_DAYS if MODE == "incremental" else 0,
-        "pending_retried_count": len(pending_failed_codes),
-        "resolved_count": len(resolved_candidates),
-        "retried_failed_codes": len(retry_codes_from_prev),
-        "failed_codes_count": len(failed_codes),
-        "failed_codes": failed_codes[:50],
-        "parent_run_id": PARENT_RUN_ID,
-    },
-    gold_rows=None,
-    failed_requests_count=failed_requests_count,
-)
-print(
-    f"[BRONZE APPENDED] run_id={run_id} | mode={MODE} | extracted={records_extracted} "
-    f"| inserted={bronze_inserted} | updated={bronze_updated} | failed_req={failed_requests_count}"
-)
+    bronze_inserted
