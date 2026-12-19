@@ -102,23 +102,40 @@ if missing_failed_cols:
     )
 
 failed_df = spark.table(FAILED_REQUESTS_TABLE)
-if "status" in {c.lower() for c in failed_df.columns}:
+failed_cols_lower = {c.lower() for c in failed_df.columns}
+has_code_item_col = "codigoitemcatalogo" in failed_cols_lower
+has_legacy_codigo = "codigo" in failed_cols_lower
+has_resolved_bool = "resolved" in failed_cols_lower
+code_col = "codigoItemCatalogo" if has_code_item_col else "codigo"
+
+if "status" in failed_cols_lower:
+    pending_cond = F.coalesce(F.col("status"), F.lit("PENDING")) == "PENDING"
+    if has_resolved_bool:
+        pending_cond = pending_cond & (~F.coalesce(F.col("resolved"), F.lit(False)))
     pending_failed_codes = [
-        str(r["codigoItemCatalogo"]).strip()
+        str(r["code_val"]).strip()
         for r in (
             failed_df
-            .filter(F.coalesce(F.col("status"), F.lit("PENDING")) == "PENDING")
-            .select("codigoItemCatalogo")
+            .filter(pending_cond)
+            .select(F.col(code_col).cast("string").alias("code_val"))
             .distinct()
             .collect()
         )
-        if r["codigoItemCatalogo"]
+        if r["code_val"]
     ]
 else:
+    pending_df = failed_df
+    if has_resolved_bool:
+        pending_df = pending_df.filter(~F.coalesce(F.col("resolved"), F.lit(False)))
     pending_failed_codes = [
-        str(r["codigoItemCatalogo"]).strip()
-        for r in failed_df.select("codigoItemCatalogo").distinct().collect()
-        if r["codigoItemCatalogo"]
+        str(r["code_val"]).strip()
+        for r in (
+            pending_df
+            .select(F.col(code_col).cast("string").alias("code_val"))
+            .distinct()
+            .collect()
+        )
+        if r["code_val"]
     ]
 pending_set = set(pending_failed_codes)
 
@@ -255,10 +272,36 @@ if failed_records:
         """,
     )
     df_failed.createOrReplaceTempView("stg_bronze_failed")
+
+    insert_cols = []
+    insert_vals = []
+    if has_code_item_col:
+        insert_cols.append("codigoItemCatalogo")
+        insert_vals.append("s.codigoItemCatalogo")
+    if has_legacy_codigo:
+        insert_cols.append("codigo")
+        insert_vals.append("TRY_CAST(s.codigoItemCatalogo AS BIGINT)")
+
+    insert_cols.extend([
+        "mode", "window_start", "window_end", "attempt_count",
+        "last_http_status", "last_error", "status", "first_failed_at",
+        "last_failed_at", "resolved_at", "source_run_id",
+    ])
+    insert_vals.extend([
+        "s.mode", "s.window_start", "s.window_end", "s.attempt_count",
+        "s.last_http_status", "s.last_error", "s.status", "s.first_failed_at",
+        "s.last_failed_at", "s.resolved_at", "s.source_run_id",
+    ])
+
+    resolved_update_set = ", t.resolved = false" if has_resolved_bool else ""
+    if has_resolved_bool:
+        insert_cols.append("resolved")
+        insert_vals.append("false")
+
     spark.sql(f"""
         MERGE INTO {FAILED_REQUESTS_TABLE} AS t
         USING stg_bronze_failed AS s
-        ON t.codigoItemCatalogo = s.codigoItemCatalogo
+        ON CAST(t.{code_col} AS STRING) = s.codigoItemCatalogo
         WHEN MATCHED THEN UPDATE SET
             t.mode = s.mode,
             t.window_start = COALESCE(s.window_start, t.window_start),
@@ -270,15 +313,9 @@ if failed_records:
             t.last_failed_at = s.last_failed_at,
             t.resolved_at = NULL,
             t.source_run_id = COALESCE(s.source_run_id, t.source_run_id)
-        WHEN NOT MATCHED THEN INSERT (
-            codigoItemCatalogo, mode, window_start, window_end, attempt_count,
-            last_http_status, last_error, status, first_failed_at, last_failed_at,
-            resolved_at, source_run_id
-        ) VALUES (
-            s.codigoItemCatalogo, s.mode, s.window_start, s.window_end, s.attempt_count,
-            s.last_http_status, s.last_error, s.status, s.first_failed_at, s.last_failed_at,
-            s.resolved_at, s.source_run_id
-        )
+            {resolved_update_set}
+        WHEN NOT MATCHED THEN INSERT ({', '.join(insert_cols)})
+        VALUES ({', '.join(insert_vals)})
     """)
 
 resolved_candidates = [c for c in succeeded_codes if c in pending_set]
@@ -288,13 +325,17 @@ if resolved_candidates:
         "codigoItemCatalogo STRING",
     )
     df_resolved.createOrReplaceTempView("stg_bronze_resolved")
+
+    resolved_set = "t.status = 'RESOLVED', t.resolved_at = current_timestamp()"
+    if has_resolved_bool:
+        resolved_set += ", t.resolved = true"
+
     spark.sql(f"""
         MERGE INTO {FAILED_REQUESTS_TABLE} AS t
         USING stg_bronze_resolved AS s
-        ON t.codigoItemCatalogo = s.codigoItemCatalogo
+        ON CAST(t.{code_col} AS STRING) = s.codigoItemCatalogo
         WHEN MATCHED AND COALESCE(t.status, 'PENDING') = 'PENDING' THEN UPDATE SET
-            t.status = 'RESOLVED',
-            t.resolved_at = current_timestamp()
+            {resolved_set}
     """)
 
 # 6. Deduplicação por _line_key + dataHoraAtualizacaoItem e MERGE idempotente
