@@ -39,3 +39,24 @@ A IA escolhida para prestar suporte nesse projeto foi o Gemini, tendo a familiar
 - Elaboração dos códigos de teste dos componentes;
 - Apoio na escrita da documentação README;
 - Avaliação geral do projeto.
+
+### 6. Roteiro Base da Apresentação (~20 min — `docs/presentation-outline.md`)
+
+```markdown
+# Roteiro de Apresentação (20 minutos)
+
+1. **Problema de Negócio & Fonte de Dados**
+   - Necessidade de referência confiável de preços públicos e desafios da API Compras.gov.br (paginação, rate limit `429`, instabilidade `5xx`, heterogeneidade de unidades).
+2. **Arquitetura Lakehouse & DAB**
+   - Visão ponta a ponta: Volumes -> Bronze -> Silver (+ Quarentena) -> Gold -> `run_metrics`.
+3. **Engenharia & Resiliência na Prática**
+   - Janela incremental com `OVERLAP_DAYS = 3`
+   - Fila persistente `bronze_failed_requests` (`PENDING` -> `RESOLVED`).
+   - Normalização de unidades e quarentena explícita na Silver; precisão numérica na Gold (sem arredondamento).
+4. **Demonstração das Evidências das 3 Execuções**
+   - Comparativo em `run_metrics` (`dev full`, `dev incremental` com menor leitura, `prod full`).
+   - Provas de DQ: 0 duplicatas, contagens por camada e amostra da `gold_monthly_prices`.
+5. **Lições Aprendidas, Uso de IA & Próximos Passos**
+   - Incidentes reais resolvidos (schema legado, colunas `VOID`, timezone UTC) e como a validação humana garantiu confiabilidade.
+   - Evoluções futuras.
+
