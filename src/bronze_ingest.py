@@ -57,7 +57,7 @@ if MODE == "incremental" and spark.catalog.tableExists(RUN_METRICS_TABLE):
             except Exception:
                 pass
 
-# 2. Garante tabela persistente de falhas e lê códigos PENDING
+# 2. Garante tabela persistente de falhas, evolui schema legado se necessário e lê códigos PENDING
 spark.sql(f"""
 CREATE TABLE IF NOT EXISTS {FAILED_REQUESTS_TABLE} (
   codigoItemCatalogo STRING NOT NULL,
@@ -77,17 +77,49 @@ USING DELTA
 COMMENT 'Fila persistente de códigos com falha na ingestão Bronze para reprocessamento automático.'
 """)
 
-pending_failed_codes = [
-    str(r["codigoItemCatalogo"]).strip()
-    for r in (
-        spark.table(FAILED_REQUESTS_TABLE)
-        .filter(F.col("status") == "PENDING")
-        .select("codigoItemCatalogo")
-        .distinct()
-        .collect()
-    )
-    if r["codigoItemCatalogo"]
+expected_failed_cols = {
+    "mode": "STRING",
+    "window_start": "DATE",
+    "window_end": "DATE",
+    "attempt_count": "INT",
+    "last_http_status": "INT",
+    "last_error": "STRING",
+    "status": "STRING",
+    "first_failed_at": "TIMESTAMP",
+    "last_failed_at": "TIMESTAMP",
+    "resolved_at": "TIMESTAMP",
+    "source_run_id": "STRING",
+}
+existing_failed_cols = {c.lower() for c in spark.table(FAILED_REQUESTS_TABLE).columns}
+missing_failed_cols = [
+    f"{col_name} {col_type}"
+    for col_name, col_type in expected_failed_cols.items()
+    if col_name.lower() not in existing_failed_cols
 ]
+if missing_failed_cols:
+    spark.sql(
+        f"ALTER TABLE {FAILED_REQUESTS_TABLE} ADD COLUMNS ({', '.join(missing_failed_cols)})"
+    )
+
+failed_df = spark.table(FAILED_REQUESTS_TABLE)
+if "status" in {c.lower() for c in failed_df.columns}:
+    pending_failed_codes = [
+        str(r["codigoItemCatalogo"]).strip()
+        for r in (
+            failed_df
+            .filter(F.coalesce(F.col("status"), F.lit("PENDING")) == "PENDING")
+            .select("codigoItemCatalogo")
+            .distinct()
+            .collect()
+        )
+        if r["codigoItemCatalogo"]
+    ]
+else:
+    pending_failed_codes = [
+        str(r["codigoItemCatalogo"]).strip()
+        for r in failed_df.select("codigoItemCatalogo").distinct().collect()
+        if r["codigoItemCatalogo"]
+    ]
 pending_set = set(pending_failed_codes)
 
 # 3. Códigos do catálogo + códigos pendentes de falha anterior
@@ -238,7 +270,15 @@ if failed_records:
             t.last_failed_at = s.last_failed_at,
             t.resolved_at = NULL,
             t.source_run_id = COALESCE(s.source_run_id, t.source_run_id)
-        WHEN NOT MATCHED THEN INSERT *
+        WHEN NOT MATCHED THEN INSERT (
+            codigoItemCatalogo, mode, window_start, window_end, attempt_count,
+            last_http_status, last_error, status, first_failed_at, last_failed_at,
+            resolved_at, source_run_id
+        ) VALUES (
+            s.codigoItemCatalogo, s.mode, s.window_start, s.window_end, s.attempt_count,
+            s.last_http_status, s.last_error, s.status, s.first_failed_at, s.last_failed_at,
+            s.resolved_at, s.source_run_id
+        )
     """)
 
 resolved_candidates = [c for c in succeeded_codes if c in pending_set]
@@ -252,7 +292,7 @@ if resolved_candidates:
         MERGE INTO {FAILED_REQUESTS_TABLE} AS t
         USING stg_bronze_resolved AS s
         ON t.codigoItemCatalogo = s.codigoItemCatalogo
-        WHEN MATCHED AND t.status = 'PENDING' THEN UPDATE SET
+        WHEN MATCHED AND COALESCE(t.status, 'PENDING') = 'PENDING' THEN UPDATE SET
             t.status = 'RESOLVED',
             t.resolved_at = current_timestamp()
     """)
